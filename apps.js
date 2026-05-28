@@ -25,7 +25,7 @@ let currentReaderMode = "webtoon"; // "webtoon" atau "manga"
 let currentMangaPageIdx = 0;
 let currentNavMangaType = "all";
 
-// Configuration ImgBB untuk upload cover/halaman komik baru (opsional/bisa disesuaikan)
+// Configuration ImgBB untuk upload cover/halaman komik baru
 const IMGBB_API_KEY = "3b0a2c94ba0cd583dfb609c25fba0b99"; 
 
 // Mengambil Token dari browser lokal HP/PC Anda
@@ -38,74 +38,17 @@ window.onload = function() {
     if (!getAuthToken()) {
         console.warn("Sistem berjalan dalam mode baca. Atur kunci admin di menu pengaturan.");
     }
-    // Muat data dari kedua repositori sekaligus
-    loadVideoDatabase();
+    
+    // Muat kedua database dari GitHub
     loadMangaDatabase();
+    loadVideoDatabase();
+    
+    // Daftarkan event listener untuk deteksi scroll otomatis di mode membaca
+    window.addEventListener('scroll', handleReaderScrollDetection);
 };
 
 // ==========================================
-// 2. MAIN NAVIGATION & TAB CONTROLLER
-// ==========================================
-function switchMainTab(tabName) {
-    activeMainTab = tabName;
-    
-    // Switch Active Button Class
-    document.getElementById('tab-komik-btn').classList.toggle('active', tabName === 'komik');
-    document.getElementById('tab-video-btn').classList.toggle('active', tabName === 'video');
-    
-    // Switch Active Section View
-    document.getElementById('section-komik').classList.toggle('active', tabName === 'komik');
-    document.getElementById('section-video').classList.toggle('active', tabName === 'video');
-
-    // Reset screen state ke katalog utama saat ganti tab
-    handleBackToCatalog();
-}
-
-function navigateToScreen(state) {
-    currentScreenState = state;
-    
-    // Control Views inside Comic Section
-    document.getElementById('manga-catalog-view').style.display = state === 'catalog' ? 'block' : 'none';
-    document.getElementById('manga-detail-view').style.display = state === 'detail' ? 'block' : 'none';
-    document.getElementById('manga-reader-view').style.display = state === 'reader' ? 'block' : 'none';
-    
-    // Handle Floating Buttons Scroller (Hanya muncul di Reader Komik)
-    const floatScroller = document.getElementById('floating-controls');
-    if (floatScroller) {
-        floatScroller.style.display = (state === 'reader' && activeMainTab === 'komik') ? 'flex' : 'none';
-    }
-
-    // Mengelola tombol back pada header
-    document.getElementById('back-btn').style.display = state === 'catalog' ? 'none' : 'block';
-    
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-function handleBackAction() {
-    if (activeMainTab === 'komik') {
-        if (currentScreenState === 'reader') {
-            navigateToScreen('detail');
-        } else if (currentScreenState === 'detail') {
-            navigateToScreen('catalog');
-        }
-    }
-}
-
-function handleBackToCatalog() {
-    navigateToScreen('catalog');
-}
-
-// Mengatur Aksi Tombol Tambah di Header Berdasarkan Tab yang Aktif
-function openCreateAction() {
-    if (activeMainTab === 'video') {
-        openVideoModal('create');
-    } else if (activeMainTab === 'komik') {
-        openMangaCreateModal();
-    }
-}
-
-// ==========================================
-// 3. BASE64 HELPER FUNCTIONS (UTF-8 SAFE)
+// 2. BASE64 UTF-8 DECODER & ENCODER HELPERS
 // ==========================================
 function decodeBase64Utf8(base64Str) {
     const cleanedBase64 = base64Str.replace(/\s/g, '');
@@ -118,7 +61,7 @@ function decodeBase64Utf8(base64Str) {
     return new TextDecoder('utf-8').decode(bytes);
 }
 
-function encodeBase64Utf8(str) {
+function encodeStringToBase64Utf8(str) {
     const bytes = new TextEncoder().encode(str);
     let binary = "";
     for (let i = 0; i < bytes.byteLength; i++) {
@@ -128,590 +71,487 @@ function encodeBase64Utf8(str) {
 }
 
 // ==========================================
-// 4. DATABASE API INTEGRATION (GITHUB)
+// 3. CORE GITHUB API SYNC & READ ENGINE
 // ==========================================
-
-// --- VIDEO DATABASE ---
-async function loadVideoDatabase() {
-    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${GITHUB_CONFIG.videoPath}`;
-    const gridEl = document.getElementById('video-grid');
-    
-    try {
-        const response = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
-        if (!response.ok) throw new Error("Gagal mengambil berkas database video.");
-        
-        const data = await response.json();
-        videoFileSha = data.sha;
-        
-        const decodedContent = decodeBase64Utf8(data.content);
-        allVideoRecords = JSON.parse(decodedContent);
-        
-        filterAndSortVideo();
-    } catch (err) {
-        console.error(err);
-        gridEl.innerHTML = `<p class="status-msg" style="color:#ef4444;">Gagal memuat data video: ${err.message}</p>`;
-    }
-}
-
-// --- MANGA DATABASE ---
 async function loadMangaDatabase() {
-    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${GITHUB_CONFIG.mangaPath}`;
-    const containerEl = document.getElementById('manga-container');
+    const mangaGrid = document.getElementById('manga-grid');
+    if (mangaGrid) mangaGrid.innerHTML = '<div class="status-msg">Memuat data komik dari GitHub...</div>';
     
+    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${GITHUB_CONFIG.mangaPath}`;
     try {
-        const response = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
-        if (!response.ok) throw new Error("Gagal mengambil berkas database komik.");
+        const response = await fetch(url, {
+            headers: { "Accept": "application/vnd.github.v3+json" }
+        });
         
-        const data = await response.json();
-        mangaFileSha = data.sha;
+        if (!response.ok) throw new Error("Gagal mengambil file manga_data.json dari repositori.");
         
-        const decodedContent = decodeBase64Utf8(data.content);
-        allMangaRecords = JSON.parse(decodedContent);
+        const fileData = await response.json();
+        mangaFileSha = fileData.sha;
         
-        populateMangaGenresDropdown();
-        renderMangaCatalog();
+        const parsedText = decodeBase64Utf8(fileData.content);
+        allMangaRecords = JSON.parse(parsedText);
+        
+        renderMangaCatalog(allMangaRecords);
     } catch (err) {
         console.error(err);
-        containerEl.innerHTML = `<p class="status-msg" style="color:#ef4444;">Gagal memuat data komik: ${err.message}</p>`;
+        if (mangaGrid) mangaGrid.innerHTML = `<div class="status-msg" style="color:#ef4444;">Gagal memuat data komik: ${err.message}</div>`;
     }
 }
 
-// --- COMMIT CENTRAL SYNC TO GITHUB ---
-async function syncDatabaseToGitHub(type, payloadData, targetSha) {
+async function loadVideoDatabase() {
+    const videoGrid = document.getElementById('video-grid');
+    if (videoGrid) videoGrid.innerHTML = '<div class="status-msg">Memuat direktori video...</div>';
+    
+    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${GITHUB_CONFIG.videoPath}`;
+    try {
+        const response = await fetch(url, {
+            headers: { "Accept": "application/vnd.github.v3+json" }
+        });
+        
+        if (!response.ok) throw new Error("Gagal mengambil file video_data.json dari repositori.");
+        
+        const fileData = await response.json();
+        videoFileSha = fileData.sha;
+        
+        const parsedText = decodeBase64Utf8(fileData.content);
+        allVideoRecords = JSON.parse(parsedText);
+        
+        renderVideoDirectory(allVideoRecords);
+    } catch (err) {
+        console.error(err);
+        if (videoGrid) videoGrid.innerHTML = `<div class="status-msg" style="color:#ef4444;">Gagal memuat direktori video: ${err.message}</div>`;
+    }
+}
+
+async function syncDatabaseToGitHub(type, updatedRecords, targetSha) {
     const token = getAuthToken();
     if (!token) {
-        alert("Aksi Ditolak: Kunci Admin GitHub belum diatur/tidak sah!");
+        alert("Aksi Ditolak! Kunci Admin GitHub belum diatur atau kosong. Silakan masuk ke menu Pengaturan.");
         return false;
     }
-
-    const pathFile = type === 'video' ? GITHUB_CONFIG.videoPath : GITHUB_CONFIG.mangaPath;
-    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${pathFile}`;
     
-    const commitBody = {
-        message: `Dashboard Update: Sinkronisasi data ${type} otomatis`,
-        content: encodeBase64Utf8(JSON.stringify(payloadData, null, 2)),
+    const pathFile = type === 'manga' ? GITHUB_CONFIG.mangaPath : GITHUB_CONFIG.videoPath;
+    const url = `https://api.github.com/repos/${GITHUB_CONFIG.username}/${GITHUB_CONFIG.repo}/contents/${pathFile}`;
+    const stringifiedData = JSON.stringify(updatedRecords, null, 2);
+    const base64Content = encodeStringToBase64Utf8(stringifiedData);
+    
+    const payload = {
+        message: `Update ${type} database via ParagiMaca Hub Dashboard`,
+        content: base64Content,
         sha: targetSha
     };
-
+    
     try {
         const res = await fetch(url, {
-            method: 'PUT',
+            method: "PUT",
             headers: {
-                'Authorization': `token ${token}`,
-                'Content-Type': 'application/json'
+                "Authorization": `token ${token}`,
+                "Accept": "application/vnd.github.v3+json",
+                "Content-Type": "application/json"
             },
-            body: JSON.stringify(commitBody)
+            body: JSON.stringify(payload)
         });
-
-        if (!res.ok) {
-            const errData = await res.json();
-            throw new Error(errData.message || "Gagal melakukan commit perubahan ke GitHub.");
-        }
         
-        // Perbarui SHA lokal setelah berhasil commit
-        const resData = await res.json();
-        if (type === 'video') {
-            videoFileSha = resData.content.sha;
-            allVideoRecords = payloadData;
-        } else {
-            mangaFileSha = resData.content.sha;
-            allMangaRecords = payloadData;
+        if (!res.ok) {
+            const errorData = await res.json();
+            throw new Error(errorData.message || "Gagal melakukan pembaruan ke repositori GitHub.");
         }
         return true;
     } catch (err) {
-        alert(`Gagal Sinkronisasi GitHub: ${err.message}`);
+        console.error(err);
+        alert(`Gagal Sinkronisasi Cloud: ${err.message}`);
         return false;
     }
 }
 
 // ==========================================
-// 5. LOGIC MODULE: DIRECTORI VIDEO
+// 4. IMGBB IMAGE UPLOADER SERVICE
 // ==========================================
-function renderVideoCards(records) {
-    const gridEl = document.getElementById('video-grid');
-    gridEl.innerHTML = "";
+async function uploadImageToImgBB(fileObject) {
+    const formData = new FormData();
+    formData.append("image", fileObject);
     
-    if (records.length === 0) {
-        gridEl.innerHTML = '<p class="status-msg">Tidak ada data video ditemukan.</p>';
-        return;
-    }
-
-    records.forEach(item => {
-        const card = document.createElement('div');
-        card.className = "video-card";
-        
-        const thumbSrc = item.thumbnail || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=500";
-        
-        card.innerHTML = `
-            <div class="thumb-container">
-                <img src="${thumbSrc}" alt="Thumbnail Video" onerror="this.src='https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=500'">
-                <span class="video-tag-badge">${item.tag || 'Video'}</span>
-                <button class="card-edit-btn" onclick="event.stopPropagation(); openVideoModal('edit', '${item.id}')">
-                    <i class="fa-solid fa-pen-to-square"></i>
-                </button>
-            </div>
-            <div class="video-info-box">
-                <h4 class="video-title">${item.title}</h4>
-                <div class="video-links-wrapper">
-                    ${item.links && item.links.length > 0 ? item.links.map((linkObj, idx) => `
-                        <a href="${linkObj.url}" target="_blank" class="video-action-link-btn">
-                            <i class="fa-solid fa-arrow-up-right-from-square"></i> ${linkObj.label || `Server ${idx + 1}`}
-                        </a>
-                    `).join('') : '<span style="font-size:0.75rem; color:#71717a">Tidak ada tautan link</span>'}
-                </div>
-            </div>
-        `;
-        gridEl.appendChild(card);
-    });
+    const url = `https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`;
+    const res = await fetch(url, { method: "POST", body: formData });
+    
+    if (!res.ok) throw new Error("Gagal mengunggah berkas gambar ke server ImgBB.");
+    const resData = await res.json();
+    return resData.data.url;
 }
 
-function filterAndSortVideo() {
-    let result = [...allVideoRecords];
-    const searchVal = document.getElementById('video-search-input').value.toLowerCase().trim();
-    const sortVal = document.getElementById('video-sort-select').value;
-
-    // Filter Pencarian
-    if (searchVal) {
-        result = result.filter(v => 
-            v.title.toLowerCase().includes(searchVal) || 
-            (v.tag && v.tag.toLowerCase().includes(searchVal)) ||
-            (v.genre && v.genre.toLowerCase().includes(searchVal))
-        );
-    }
-
-    // Pengurutan (Sorting)
-    if (sortVal === "terbaru") {
-        result.sort((a, b) => b.id - a.id);
-    } else if (sortVal === "lama") {
-        result.sort((a, b) => a.id - b.id);
-    } else if (sortVal === "az") {
-        result.sort((a, b) => a.title.localeCompare(b.title));
-    } else if (sortVal === "populer") {
-        result.sort((a, b) => (b.links ? b.links.length : 0) - (a.links ? a.links.length : 0));
-    }
-
-    renderVideoCards(result);
-}
-
-// Form Manajemen Modal Video
-function openVideoModal(mode, id = null) {
-    const modal = document.getElementById('video-modal');
-    modal.style.display = "flex";
-    document.getElementById('video-modal-error').style.display = "none";
+// ==========================================
+// 5. NAVIGATION & UI SWITCHERS
+// ==========================================
+function switchMainTab(tabName) {
+    activeMainTab = tabName;
     
-    const linksContainer = document.getElementById('video-links-container');
-    linksContainer.innerHTML = "";
-
-    if (mode === 'create') {
-        document.getElementById('video-modal-title').innerText = "Tambah Video Baru";
-        document.getElementById('form-video-id').value = "";
-        document.getElementById('form-video-title').value = "";
-        document.getElementById('form-video-tag').value = "";
-        document.getElementById('form-video-thumb-url').value = "";
-        document.getElementById('form-video-thumb-file').value = "";
-        document.getElementById('form-video-thumb-final').value = "";
-        document.getElementById('video-delete-btn').style.display = "none";
-        
-        addVideoLinkField("", ""); // Kasih 1 field default
+    const komikBtn = document.getElementById('tab-komik-btn');
+    const videoBtn = document.getElementById('tab-video-btn');
+    const komikSection = document.getElementById('komik-tab-section');
+    const videoSection = document.getElementById('video-tab-section');
+    
+    if (tabName === 'komik') {
+        komikBtn.classList.add('active');
+        videoBtn.classList.remove('active');
+        komikSection.classList.add('active');
+        videoSection.classList.remove('active');
+        document.getElementById('global-add-btn-text').innerText = "Tambah Komik";
     } else {
-        document.getElementById('video-modal-title').innerText = "Sunting Data Video";
-        document.getElementById('video-delete-btn').style.display = "block";
-        
-        const currentItem = allVideoRecords.find(v => v.id === id);
-        if (!currentItem) return;
-
-        document.getElementById('form-video-id').value = currentItem.id;
-        document.getElementById('form-video-title').value = currentItem.title;
-        document.getElementById('form-video-tag').value = currentItem.tag || "";
-        
-        if (currentItem.thumbnail && currentItem.thumbnail.startsWith('data:')) {
-            switchVideoThumbInput('file');
-            document.getElementById('form-video-thumb-final').value = currentItem.thumbnail;
-        } else {
-            switchVideoThumbInput('url');
-            document.getElementById('form-video-thumb-url').value = currentItem.thumbnail || "";
-            document.getElementById('form-video-thumb-final').value = currentItem.thumbnail || "";
-        }
-
-        if (currentItem.links && currentItem.links.length > 0) {
-            currentItem.links.forEach(l => addVideoLinkField(l.label, l.url));
-        } else {
-            addVideoLinkField("", "");
-        }
+        videoBtn.classList.add('active');
+        komikBtn.classList.remove('active');
+        videoSection.classList.add('active');
+        komikSection.classList.remove('active');
+        document.getElementById('global-add-btn-text').innerText = "Tambah Video";
     }
-}
-
-function closeVideoModal() {
-    document.getElementById('video-modal').style.display = "none";
-}
-
-function switchVideoThumbInput(type) {
-    document.getElementById('v-tab-url').classList.toggle('active', type === 'url');
-    document.getElementById('v-tab-file').classList.toggle('active', type === 'file');
-    document.getElementById('v-thumb-url-box').style.display = type === 'url' ? 'block' : 'none';
-    document.getElementById('v-thumb-file-box').style.display = type === 'file' ? 'block' : 'none';
-}
-
-function addVideoLinkField(label = "", url = "") {
-    const container = document.getElementById('video-links-container');
-    const row = document.createElement('div');
-    row.className = "link-input-row";
-    row.innerHTML = `
-        <input type="text" class="link-label-input" placeholder="Label (ex: Server 1)" value="${label}">
-        <input type="url" class="link-url-input" placeholder="Tautan URL Link" value="${url}">
-        <button type="button" class="remove-link-row-btn" onclick="this.parentElement.remove()">✕</button>
-    `;
-    container.appendChild(row);
-}
-
-function handleVideoFileSelect(event) {
-    const file = event.target.files[0];
-    if (!file) return;
     
-    const reader = new FileReader();
-    reader.onload = function(e) {
-        document.getElementById('form-video-thumb-final').value = e.target.result;
-    };
-    reader.readAsDataURL(file);
+    handleBackToCatalog();
 }
 
-async function saveVideoSubmit() {
-    const id = document.getElementById('form-video-id').value;
-    const title = document.getElementById('form-video-title').value.trim();
-    const tag = document.getElementById('form-video-tag').value.trim();
-    let thumbnail = document.getElementById('form-video-thumb-final').value;
+function navigateScreen(targetState) {
+    currentScreenState = targetState;
     
-    const isUrlMode = document.getElementById('v-tab-url').classList.contains('active');
-    if (isUrlMode) {
-        thumbnail = document.getElementById('form-video-thumb-url').value.trim();
-    }
-
-    if (!title) {
-        const errBanner = document.getElementById('video-modal-error');
-        errBanner.innerText = "Kolom Judul video wajib diisi!";
-        errBanner.style.display = "block";
-        return;
-    }
-
-    // Mengumpulkan daftar link eksternal dinamis
-    const linkRows = document.querySelectorAll('#video-links-container .link-input-row');
-    const links = [];
-    linkRows.forEach(row => {
-        const lbl = row.querySelector('.link-label-input').value.trim();
-        const u = row.querySelector('.link-url-input').value.trim();
-        if (u) {
-            links.push({ label: lbl || "Tonton", url: u });
-        }
-    });
-
-    let updatedRecords = [...allVideoRecords];
-
-    if (!id) {
-        // Mode Create Baru
-        const newRecord = { id: Date.now().toString(), title, tag, genre: "", thumbnail, links };
-        updatedRecords.unshift(newRecord);
+    // Referensi Halaman Utama/Katalog Kontainer Komik
+    document.getElementById('manga-main-catalog-view').style.display = targetState === 'catalog' ? 'block' : 'none';
+    document.getElementById('manga-detail-view').style.display = targetState === 'detail' ? 'block' : 'none';
+    document.getElementById('manga-reader-view').style.display = targetState === 'reader' ? 'block' : 'none';
+    
+    // Tampilkan tombol back di header jika tidak di katalog utama
+    document.getElementById('back-btn').style.display = targetState === 'catalog' ? 'none' : 'block';
+    
+    // Floating Control khusus di panel Reader
+    document.getElementById('floating-controls').style.display = targetState === 'reader' ? 'flex' : 'none';
+    
+    if (targetState === 'catalog') {
+        // Tampilkan kembali filter panel dan pencahayaan video tab jika sesuai tabnya
+        document.getElementById('tab-komik-btn').style.display = 'inline-flex';
+        document.getElementById('tab-video-btn').style.display = 'inline-flex';
+        document.querySelector('.main-tabs').style.display = 'flex';
+        document.getElementById('master-add-btn').style.display = 'inline-flex';
     } else {
-        // Mode Sunting / Edit
-        updatedRecords = updatedRecords.map(v => v.id === id ? { ...v, title, tag, thumbnail, links } : v);
-    }
-
-    const success = await syncDatabaseToGitHub('video', updatedRecords, videoFileSha);
-    if (success) {
-        closeVideoModal();
-        filterAndSortVideo();
+        // Sembunyikan switcher tab utama saat masuk ke halaman detail / membaca komik
+        document.querySelector('.main-tabs').style.display = 'none';
+        document.getElementById('master-add-btn').style.display = 'none';
     }
 }
 
-async function deleteVideo() {
-    const id = document.getElementById('form-video-id').value;
-    if (!id || !confirm("Apakah Anda yakin ingin menghapus tautan video ini secara permanen?")) return;
-
-    const updatedRecords = allVideoRecords.filter(v => v.id !== id);
-    const success = await syncDatabaseToGitHub('video', updatedRecords, videoFileSha);
-    if (success) {
-        closeVideoModal();
-        filterAndSortVideo();
+function handleBackAction() {
+    if (currentScreenState === 'reader') {
+        navigateScreen('detail');
+        window.scrollTo({ top: 0 });
+    } else if (currentScreenState === 'detail') {
+        handleBackToCatalog();
     }
 }
 
+function handleBackToCatalog() {
+    navigateScreen('catalog');
+    window.scrollTo({ top: 0 });
+}
 
 // ==========================================
-// 6. LOGIC MODULE: KATALOG KOMIK (MANGA)
+// 6. MODULE: KATALOG KOMIK RENDER & FILTERS
 // ==========================================
-
-function populateMangaGenresDropdown() {
-    const genreSelect = document.getElementById('filter-manga-genre');
-    if (!genreSelect) return;
-    
-    // Tarik list genre unik secara dinamis dari database
-    const genreSet = new Set();
-    allMangaRecords.forEach(m => {
-        if (m.genres && Array.isArray(m.genres)) {
-            m.genres.forEach(g => genreSet.add(g));
-        }
-    });
-
-    genreSelect.innerHTML = '<option value="all">Semua Genre</option>';
-    genreSet.forEach(g => {
-        genreSelect.innerHTML += `<option value="${g}">${g}</option>`;
-    });
-}
-
-function renderMangaCatalog(records = null) {
-    const targetRecords = records || allMangaRecords;
-    const container = document.getElementById('manga-container');
+function renderMangaCatalog(records) {
+    const container = document.getElementById('manga-grid');
+    if (!container) return;
     container.innerHTML = "";
-
-    let filtered = [...targetRecords];
     
-    // Navigasi Filter Atas (Tipe: Manga, Manhwa, Manhua, Doujinshi)
+    let filtered = records;
     if (currentNavMangaType !== 'all') {
-        filtered = filtered.filter(m => m.type && m.type.toLowerCase() === currentNavMangaType.toLowerCase());
+        filtered = records.filter(m => m.type.toLowerCase() === currentNavMangaType.toLowerCase());
     }
-
+    
+    // Filter Berdasarkan Pilihan Dropdown Status / Genre Komik
+    const statusFilter = document.getElementById('filter-manga-status').value;
+    const genreFilter = document.getElementById('filter-manga-genre').value;
+    
+    if (statusFilter !== 'all') {
+        filtered = filtered.filter(m => m.status.toLowerCase() === statusFilter.toLowerCase());
+    }
+    if (genreFilter !== 'all') {
+        filtered = filtered.filter(m => m.genres && m.genres.some(g => g.toLowerCase() === genreFilter.toLowerCase()));
+    }
+    
     if (filtered.length === 0) {
-        container.innerHTML = '<p class="status-msg">Tidak ada seri komik yang cocok ditemukan.</p>';
+        container.innerHTML = '<div class="status-msg">Tidak ada koleksi komik yang cocok dengan filter.</div>';
         return;
     }
-
-    filtered.forEach(m => {
-        const item = document.createElement('div');
-        item.className = "manga-card-item";
-        item.onclick = () => showMangaDetail(m.id);
+    
+    filtered.forEach(manga => {
+        const latestCh = manga.chapters && manga.chapters.length > 0 ? `Ch. ${manga.chapters[manga.chapters.length - 1].chapter_number}` : 'N/A';
+        const typeClass = manga.type ? manga.type.toLowerCase() : 'manga';
         
-        // Mengambil nomor chapter terakhir
-        const lastCh = (m.chapters && m.chapters.length > 0) ? `Ch. ${m.chapters[m.chapters.length - 1].chapter_number}` : 'No Ch.';
-
-        item.innerHTML = `
+        const card = document.createElement('div');
+        card.className = "manga-card-item";
+        card.onclick = () => openMangaDetail(manga.id);
+        card.innerHTML = `
             <div class="manga-cover-wrapper">
-                <img src="${m.cover}" alt="Manga Cover" onerror="this.src='https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=500'">
-                <span class="manga-type-badge ${m.type ? m.type.toLowerCase() : ''}">${m.type || 'Manga'}</span>
-                <span class="manga-latest-ch-badge">${lastCh}</span>
+                <img src="${manga.cover || 'https://via.placeholder.com/150x200?text=No+Cover'}" alt="${manga.title}">
+                <span class="manga-type-badge ${typeClass}">${manga.type || 'Manga'}</span>
+                <span class="manga-latest-ch-badge">${latestCh}</span>
             </div>
             <div class="manga-meta-title-box">
-                <h4>${m.title}</h4>
-                <p>${m.status || 'Ongoing'}</p>
+                <h4>${manga.title}</h4>
+                <p>${manga.status || 'Ongoing'}</p>
             </div>
         `;
-        container.appendChild(item);
+        container.appendChild(card);
     });
 }
 
 function filterMangaByNav(type, element) {
     currentNavMangaType = type;
-    document.querySelectorAll('.category-nav .nav-item').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.category-nav .nav-item').forEach(item => item.classList.remove('active'));
     if (element) element.classList.add('active');
-    else document.getElementById('nav-all').classList.add('active');
-    renderMangaCatalog();
+    renderMangaCatalog(allMangaRecords);
 }
 
-function executeCombinedMangaFilter() {
-    const sortVal = document.getElementById('filter-manga-sort').value;
-    const genreVal = document.getElementById('filter-manga-genre').value;
-    const statusVal = document.getElementById('filter-manga-status').value;
-
-    let records = [...allMangaRecords];
-
-    if (genreVal !== 'all') {
-        records = records.filter(m => m.genres && m.genres.includes(genreVal));
-    }
-    if (statusVal !== 'all') {
-        records = records.filter(m => m.status === statusVal);
-    }
-    if (sortVal === 'title') {
-        records.sort((a, b) => a.title.localeCompare(b.title));
-    } else {
-        // Sort chapter terbaru / update ID terbaru
-        records.sort((a, b) => b.id - a.id);
-    }
-
-    renderMangaCatalog(records);
+function triggerMangaAdvancedFilters() {
+    renderMangaCatalog(allMangaRecords);
 }
 
-// --- SCREEN DETAIL KOMIK ---
-function showMangaDetail(id) {
-    const manga = allMangaRecords.find(m => m.id === String(id) || m.id === Number(id));
+// ==========================================
+// 7. KOMIK DETAIL & READER VIEW GENERATOR
+// ==========================================
+function openMangaDetail(id) {
+    const manga = allMangaRecords.find(m => m.id == id);
     if (!manga) return;
-    
     currentSelectedManga = manga;
     
-    document.getElementById('detail-manga-cover').src = manga.cover;
-    document.getElementById('detail-manga-title').innerText = manga.title;
-    document.getElementById('detail-manga-status').innerText = manga.status || "Ongoing";
-    document.getElementById('detail-manga-synopsis').innerText = manga.synopsis || "Tidak ada sinopsis.";
+    navigateScreen('detail');
     
-    const genreContainer = document.getElementById('detail-manga-genres');
-    genreContainer.innerHTML = "";
-    if (manga.genres) {
+    document.getElementById('detail-cover').src = manga.cover || '';
+    document.getElementById('detail-title').innerText = manga.title || 'Judul Tidak Tersedia';
+    document.getElementById('detail-type-status').innerHTML = `Tipe: <b>${manga.type}</b> | Status: <span class="status-badge">${manga.status}</span>`;
+    
+    // Render Genre Pills
+    const genreBox = document.getElementById('detail-genres-box');
+    genreBox.innerHTML = "";
+    if (manga.genres && manga.genres.length > 0) {
         manga.genres.forEach(g => {
-            genreContainer.innerHTML += `<span class="genre-pill">${g}</span>`;
+            const pill = document.createElement('span');
+            pill.className = "genre-pill";
+            pill.innerText = g;
+            genreBox.appendChild(pill);
         });
     }
-
-    // Render List Chapter
-    const chContainer = document.getElementById('manga-chapters-container');
-    chContainer.innerHTML = "";
     
-    if (!manga.chapters || manga.chapters.length === 0) {
-        chContainer.innerHTML = '<p class="status-msg">Belum ada chapter dirilis.</p>';
-    } else {
-        // Urutkan List Bab dari nomor terbesar ke terkecil
-        const sortedCh = [...manga.chapters].sort((a, b) => parseFloat(b.chapter_number) - parseFloat(a.chapter_number));
-        sortedCh.forEach(ch => {
+    document.getElementById('detail-synopsis-text').innerText = manga.synopsis || 'Tidak ada sinopsis.';
+    
+    // Render Baris Urutan List Chapter (Urutan Terbaru Di Atas)
+    const chListContainer = document.getElementById('chapter-list-container');
+    chListContainer.innerHTML = "";
+    
+    if (manga.chapters && manga.chapters.length > 0) {
+        const reversedChapters = [...manga.chapters].reverse();
+        reversedChapters.forEach(ch => {
             const row = document.createElement('div');
             row.className = "chapter-item-row";
-            row.onclick = () => openChapterReader(ch);
+            row.onclick = () => startReadingManga(ch.chapter_number);
             row.innerHTML = `
-                <span class="ch-name"><i class="fa-regular fa-file-lines"></i> Chapter ${ch.chapter_number}</span>
+                <span class="ch-name">Chapter ${ch.chapter_number}</span>
                 <span class="ch-action-icon">BACA <i class="fa-solid fa-chevron-right"></i></span>
             `;
-            chContainer.appendChild(row);
+            chListContainer.appendChild(row);
         });
+    } else {
+        chListContainer.innerHTML = '<div style="color:#71717a; font-size:0.85rem; padding:10px;">Belum ada chapter tersedia untuk komik ini.</div>';
     }
-
-    navigateToScreen('detail');
 }
 
-// --- COOMICS READER LOGIC ---
-function openChapterReader(chapter) {
-    currentSelectedChapter = chapter;
+function startReadingManga(chapterNum) {
+    const ch = currentSelectedManga.chapters.find(c => c.chapter_number == chapterNum);
+    if (!ch) return;
+    currentSelectedChapter = ch;
     currentMangaPageIdx = 0;
     
-    navigateToScreen('reader');
-    renderReaderPages();
+    navigateScreen('reader');
+    buildReaderEngine();
 }
 
 function switchReaderMode(mode) {
     currentReaderMode = mode;
-    document.getElementById('manga-nav-buttons').style.display = mode === 'manga' ? 'flex' : 'none';
-    renderReaderPages();
+    buildReaderEngine();
 }
 
-function renderReaderPages() {
-    const container = document.getElementById('reader-container-img');
+function buildReaderEngine() {
+    const container = document.getElementById('reader-image-render-block');
+    const navPanel = document.getElementById('reader-page-nav-panel');
+    const chSelector = document.getElementById('reader-chapter-dropdown-select');
+    
     container.innerHTML = "";
     
-    if (!currentSelectedChapter || !currentSelectedChapter.pages || currentSelectedChapter.pages.length === 0) {
-        container.innerHTML = '<p class="status-msg">Tidak ada gambar di dalam bab ini.</p>';
-        return;
-    }
-
-    if (currentReaderMode === "webtoon") {
-        // Mode Scroll Kebawah Sekaligus
+    // Sinkronisasi data dropdown list chapter di area reader
+    chSelector.innerHTML = "";
+    currentSelectedManga.chapters.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.chapter_number;
+        opt.innerText = `Chapter ${c.chapter_number}`;
+        opt.selected = c.chapter_number == currentSelectedChapter.chapter_number;
+        chSelector.appendChild(opt);
+    });
+    
+    if (currentReaderMode === 'webtoon') {
+        navPanel.style.display = 'none';
         currentSelectedChapter.pages.forEach(pUrl => {
             const img = document.createElement('img');
+            img.className = "reader-img-scroll";
             img.src = pUrl;
             img.loading = "lazy";
-            img.className = "reader-img-scroll";
             container.appendChild(img);
         });
     } else {
-        // Mode Buku Per Halaman
-        const singleImg = document.createElement('img');
-        singleImg.src = currentSelectedChapter.pages[currentMangaPageIdx];
-        singleImg.className = "reader-img-single";
-        container.appendChild(singleImg);
-
-        document.getElementById('manga-page-indicator').innerText = `${currentMangaPageIdx + 1} / ${currentSelectedChapter.pages.length}`;
+        // Mode Per-Halaman (Manga Tradisional)
+        navPanel.style.display = 'flex';
+        document.getElementById('reader-page-indicator-txt').innerText = `${currentMangaPageIdx + 1} / ${currentSelectedChapter.pages.length}`;
+        
+        const img = document.createElement('img');
+        img.className = "reader-img-single";
+        img.src = currentSelectedChapter.pages[currentMangaPageIdx];
+        container.appendChild(img);
     }
 }
 
-function prevMangaPage() {
-    if (currentMangaPageIdx > 0) {
-        currentMangaPageIdx--;
-        renderReaderPages();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+function handleReaderChapterDropdownChange(targetChNum) {
+    startReadingManga(targetChNum);
 }
 
-function nextMangaPage() {
-    if (currentSelectedChapter && currentMangaPageIdx < currentSelectedChapter.pages.length - 1) {
-        currentMangaPageIdx++;
-        renderReaderPages();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-}
-
-function readFirstChapter() {
-    if (currentSelectedManga && currentSelectedManga.chapters && currentSelectedManga.chapters.length > 0) {
-        // Cari bab terkecil nomornya
-        const firstCh = [...currentSelectedManga.chapters].sort((a, b) => parseFloat(a.chapter_number) - parseFloat(b.chapter_number))[0];
-        openChapterReader(firstCh);
+function changeMangaPage(direction) {
+    if (currentReaderMode !== 'manga') return;
+    
+    if (direction === 'next') {
+        if (currentMangaPageIdx < currentSelectedChapter.pages.length - 1) {
+            currentMangaPageIdx++;
+            buildReaderEngine();
+            window.scrollTo({ top: 0 });
+        } else {
+            alert("Ini adalah halaman terakhir dari Chapter ini.");
+        }
     } else {
-        alert("Tidak ada bab untuk dibaca saat ini.");
+        if (currentMangaPageIdx > 0) {
+            currentMangaPageIdx--;
+            buildReaderEngine();
+            window.scrollTo({ top: 0 });
+        }
     }
 }
 
+function handleReaderScrollDetection() {
+    if (currentScreenState !== 'reader') return;
+}
+
 // ==========================================
-// 7. UTILITY: IMGBB API IMAGE HOSTING UPLOADER
+// 8. MODULE: DIREKTORI VIDEO HUB
 // ==========================================
-async function uploadToImgBB(fileObj) {
-    const formData = new FormData();
-    formData.append("image", fileObj);
+function renderVideoDirectory(records) {
+    const container = document.getElementById('video-grid');
+    if (!container) return;
+    container.innerHTML = "";
     
-    const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
-        method: "POST",
-        body: formData
+    const searchVal = document.getElementById('video-search-input').value.toLowerCase();
+    const sortVal = document.getElementById('video-sort-select').value;
+    
+    let filtered = records.filter(v => v.title.toLowerCase().includes(searchVal) || (v.tag && v.tag.toLowerCase().includes(searchVal)));
+    
+    if (sortVal === 'az') {
+        filtered.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (sortVal === 'za') {
+        filtered.sort((a, b) => b.title.localeCompare(a.title));
+    } else if (sortVal === 'latest') {
+        filtered.sort((a, b) => b.id.localeCompare(a.id));
+    }
+    
+    if (filtered.length === 0) {
+        container.innerHTML = '<div class="status-msg">Tidak ada direktori video yang ditemukan.</div>';
+        return;
+    }
+    
+    filtered.forEach(vid => {
+        const card = document.createElement('div');
+        card.className = "video-card";
+        
+        // Buat item daftar links rujukan video streaming/unduhan
+        let linksHtml = "";
+        if (vid.links && vid.links.length > 0) {
+            vid.links.forEach(linkObj => {
+                linksHtml += `
+                    <a href="${linkObj.url}" target="_blank" class="video-action-link-btn">
+                        <i class="fa-solid fa-arrow-up-right-from-square"></i> ${linkObj.label || 'Tonton'}
+                    </a>
+                `;
+            });
+        } else if (vid.url) {
+            linksHtml += `<a href="${vid.url}" target="_blank" class="video-action-link-btn"><i class="fa-solid fa-play"></i> Streaming</a>`;
+        }
+        
+        card.innerHTML = `
+            <div class="thumb-container">
+                <img src="${vid.thumbnail || 'https://via.placeholder.com/320x180?text=No+Thumbnail'}" alt="${vid.title}">
+                ${vid.tag ? `<span class="video-tag-badge">${vid.tag}</span>` : ''}
+                <div class="card-edit-btn" onclick="openVideoEditModal('${vid.id}')" title="Modifikasi Data Video">
+                    <i class="fa-solid fa-pen-to-square"></i>
+                </div>
+            </div>
+            <div class="video-info-box">
+                <h4 class="video-title">${vid.title}</h4>
+                <div class="video-links-wrapper">${linksHtml}</div>
+            </div>
+        `;
+        container.appendChild(card);
     });
-    
-    if (!res.ok) throw new Error("Gagal mengunggah gambar ke server ImgBB.");
-    const data = await res.json();
-    return data.data.url;
 }
+
+function searchVideoTrigger() { renderVideoDirectory(allVideoRecords); }
+function sortVideoTrigger() { renderVideoDirectory(allVideoRecords); }
 
 // ==========================================
-// 8. EDITOR MODULE: MANAGEMENT MANGA/KOMIK
+// 9. SYSTEM FORM ROUTINES: SUBMIT MANGA BARU
 // ==========================================
-
-function openMangaCreateModal() {
-    document.getElementById('manga-create-modal').style.display = "flex";
-    document.getElementById('new-manga-progress').innerText = "";
+function openGlobalAddModal() {
+    if (activeMainTab === 'komik') {
+        document.getElementById('create-manga-modal').style.display = 'flex';
+        document.getElementById('new-m-progress').innerText = "";
+    } else {
+        openVideoCreateModal();
+    }
 }
 
-function closeMangaCreateModal() {
-    document.getElementById('manga-create-modal').style.display = "none";
-}
+function closeMangaCreateModal() { document.getElementById('create-manga-modal').style.display = 'none'; }
 
 async function saveNewManga() {
     const title = document.getElementById('new-m-title').value.trim();
-    const synopsis = document.getElementById('new-m-synopsis').value.trim();
+    const status = document.getElementById('new-m-status').value;
     const type = document.getElementById('new-m-type').value;
-    const rawGenres = document.getElementById('new-m-genres').value;
+    const genresInput = document.getElementById('new-m-genres').value.trim();
     const coverFile = document.getElementById('new-m-cover-file').files[0];
-    const chapterFiles = document.getElementById('new-m-ch-files').files;
-    const progressText = document.getElementById('new-manga-progress');
-
-    if (!title || !coverFile || chapterFiles.length === 0) {
-        alert("Judul, Cover File, dan File Halaman Bab 1 wajib diisi!");
-        return;
-    }
-
+    const chFiles = document.getElementById('new-m-ch-files').files;
+    const progressEl = document.getElementById('new-m-progress');
+    
+    if (!title) { alert("Judul komik wajib diisi!"); return; }
+    if (!coverFile) { alert("Cover file komik wajib diunggah!"); return; }
+    if (chFiles.length === 0) { alert("File halaman gambar untuk Chapter 01 wajib dilampirkan!"); return; }
+    
     try {
-        progressText.style.color = "#3b82f6";
-        progressText.innerText = "Mengunggah gambar cover ke ImgBB...";
-        const coverUrl = await uploadToImgBB(coverFile);
-
-        progressText.innerText = `Mengunggah 0/${chapterFiles.length} halaman bab...`;
+        document.getElementById('new-m-save-btn').disabled = true;
+        
+        progressEl.innerText = "Mengunggah cover komik ke ImgBB...";
+        const coverUrl = await uploadImageToImgBB(coverFile);
+        
+        progressEl.innerText = `Mengunggah halaman gambar chapter (0/${chFiles.length})...`;
         const pagesUrls = [];
-        
-        // Urutkan file berdasarkan abjad/nama file
-        const sortedFiles = Array.from(chapterFiles).sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));
-        
-        for (let i = 0; i < sortedFiles.length; i++) {
-            progressText.innerText = `Mengunggah ${i + 1}/${sortedFiles.length} halaman bab...`;
-            const pUrl = await uploadToImgBB(sortedFiles[i]);
-            pagesUrls.push(pUrl);
+        for (let i = 0; i < chFiles.length; i++) {
+            progressEl.innerText = `Mengunggah halaman gambar chapter (${i + 1}/${chFiles.length})...`;
+            const url = await uploadImageToImgBB(chFiles[i]);
+            pagesUrls.push(url);
         }
-
-        const genresArray = rawGenres.split(',').map(g => g.trim()).filter(g => g !== "");
-
+        
         const newMangaObj = {
-            id: (Date.now()).toString(),
-            title,
-            status: "Ongoing",
-            type,
-            genres: genresArray,
-            synopsis,
+            id: String(Date.now()),
+            title: title,
+            status: status,
+            type: type,
+            genres: genresInput ? genresInput.split(',').map(g => g.trim()) : [],
+            synopsis: "",
             cover: coverUrl,
             chapters: [
                 {
@@ -720,203 +560,137 @@ async function saveNewManga() {
                 }
             ]
         };
-
-        progressText.innerText = "Menyinkronkan data katalog baru ke GitHub...";
-        const finalMangaList = [newMangaObj, ...allMangaRecords];
         
-        const success = await syncDatabaseToGitHub('manga', finalMangaList, mangaFileSha);
+        progressEl.innerText = "Menyinkronkan data komik baru ke GitHub...";
+        const updatedList = [...allMangaRecords, newMangaObj];
+        const success = await syncDatabaseToGitHub('manga', updatedList, mangaFileSha);
+        
         if (success) {
-            progressText.style.color = "#10b981";
-            progressText.innerText = "Komik Baru Berhasil Diterbitkan!";
-            setTimeout(() => {
-                closeMangaCreateModal();
-                loadMangaDatabase();
-            }, 1200);
+            alert("Komik baru berhasil diterbitkan!");
+            closeMangaCreateModal();
+            // Reset form input
+            document.getElementById('new-m-title').value = "";
+            document.getElementById('new-m-genres').value = "";
+            document.getElementById('new-m-cover-file').value = "";
+            document.getElementById('new-m-ch-files').value = "";
+            
+            // Muat ulang katalog
+            loadMangaDatabase();
         }
     } catch (err) {
         console.error(err);
-        progressText.style.color = "#ef4444";
-        progressText.innerText = `Error: ${err.message}`;
+        alert(`Gagal menerbitkan komik baru: ${err.message}`);
+    } finally {
+        document.getElementById('new-m-save-btn').disabled = false;
     }
 }
 
-// --- MODAL EDIT & SUNTING KOMIK ---
+// ==========================================
+// 10. SYSTEM MODAL: MANAGEMENT EDIT KOMIK
+// ==========================================
 function openMangaEditModal() {
     if (!currentSelectedManga) return;
-    document.getElementById('manga-edit-modal').style.display = "flex";
-    document.getElementById('manga-progress-text').innerText = "";
-    switchMangaModalTab('info');
-
-    // Load Metadata
-    document.getElementById('edit-m-title').value = currentSelectedManga.title;
-    document.getElementById('edit-m-type').value = currentSelectedManga.type || "Manga";
+    document.getElementById('edit-manga-modal').style.display = 'flex';
+    switchMangaEditTab('info');
+    
+    // Set Nilai Elemen Form Edit
+    document.getElementById('edit-m-title').value = currentSelectedManga.title || "";
     document.getElementById('edit-m-status').value = currentSelectedManga.status || "Ongoing";
-    document.getElementById('edit-m-cover').value = currentSelectedManga.cover || "";
+    document.getElementById('edit-m-type').value = currentSelectedManga.type || "Manga";
+    document.getElementById('edit-m-genres').value = currentSelectedManga.genres ? currentSelectedManga.genres.join(', ') : "";
     document.getElementById('edit-m-synopsis').value = currentSelectedManga.synopsis || "";
+    
+    // Kosongkan form tambahan chapter baru
+    document.getElementById('edit-m-new-ch-num').value = "";
+    document.getElementById('edit-m-new-ch-files').value = "";
+    document.getElementById('edit-manga-progress').innerText = "";
+}
 
-    // Load Dropdown list bab
-    const dropdown = document.getElementById('edit-m-chapter-select');
-    dropdown.innerHTML = '<option value="">-- Pilih Bab Untuk Diedit Halamannya --</option>';
-    if (currentSelectedManga.chapters) {
-        currentSelectedManga.chapters.forEach((ch, index) => {
-            dropdown.innerHTML += `<option value="${index}">Chapter ${ch.chapter_number}</option>`;
-        });
+function closeMangaEditModal() { document.getElementById('edit-manga-modal').style.display = 'none'; }
+
+function switchMangaEditTab(tabType) {
+    document.querySelectorAll('.modal-tabs-alt .m-tab').forEach(t => t.classList.remove('active'));
+    document.getElementById(`m-tab-${tabType}`).classList.add('active');
+    
+    document.getElementById('m-edit-info-block').style.display = tabType === 'info' ? 'block' : 'none';
+    document.getElementById('m-edit-chapters-block').style.display = tabType === 'chapters' ? 'block' : 'none';
+}
+
+async function saveMangaChanges() {
+    const title = document.getElementById('edit-m-title').value.trim();
+    if (!title) { alert("Judul komik tidak boleh kosong!"); return; }
+    
+    currentSelectedManga.title = title;
+    currentSelectedManga.status = document.getElementById('edit-m-status').value;
+    currentSelectedManga.type = document.getElementById('edit-m-type').value;
+    const genresInput = document.getElementById('edit-m-genres').value.trim();
+    currentSelectedManga.genres = genresInput ? genresInput.split(',').map(g => g.trim()) : [];
+    currentSelectedManga.synopsis = document.getElementById('edit-m-synopsis').value.trim();
+    
+    const progressEl = document.getElementById('edit-manga-progress');
+    progressEl.innerText = "Memperbarui info komik di GitHub Cloud...";
+    
+    const updatedList = allMangaRecords.map(m => m.id === currentSelectedManga.id ? currentSelectedManga : m);
+    const success = await syncDatabaseToGitHub('manga', updatedList, mangaFileSha);
+    
+    if (success) {
+        alert("Informasi komik berhasil diperbarui!");
+        closeMangaEditModal();
+        openMangaDetail(currentSelectedManga.id);
+        loadMangaDatabase();
     }
-    document.getElementById('m-pages-editor-box').style.display = "none";
 }
 
-function closeMangaEditModal() {
-    document.getElementById('manga-edit-modal').style.display = "none";
-}
-
-function switchMangaModalTab(tab) {
-    document.getElementById('m-tab-info').classList.toggle('active', tab === 'info');
-    document.getElementById('m-tab-upload').classList.toggle('active', tab === 'upload');
-    document.getElementById('m-content-info').style.display = tab === 'info' ? 'block' : 'none';
-    document.getElementById('m-content-upload').style.display = tab === 'upload' ? 'block' : 'none';
-}
-
-function loadChapterPagesToEditor(chIndex) {
-    const box = document.getElementById('m-pages-editor-box');
-    const container = document.getElementById('m-pages-list');
-    container.innerHTML = "";
-
-    if (chIndex === "") {
-        box.style.display = "none";
-        return;
-    }
-
-    box.style.display = "block";
-    const ch = currentSelectedManga.chapters[chIndex];
-    if (ch && ch.pages) {
-        ch.pages.forEach((pUrl) => {
-            createMangaPageRowElement(pUrl);
-        });
-    }
-}
-
-function createMangaPageRowElement(urlVal = "") {
-    const container = document.getElementById('m-pages-list');
-    const div = document.createElement('div');
-    div.className = "page-url-row";
-    div.style.cssText = "display:flex; gap:5px; margin-bottom:5px;";
-    div.innerHTML = `
-        <input type="text" class="manga-page-url-input" value="${urlVal}" style="flex:1; background:#1e1e24; border:1px solid #333; color:#fff; padding:6px; border-radius:4px;">
-        <button type="button" onclick="this.parentElement.remove()" style="background:#ef4444; color:#white; border:none; border-radius:4px; padding:0 10px; cursor:pointer;">✕</button>
-    `;
-    container.appendChild(div);
-}
-
-function addNewMangaPageRow() {
-    createMangaPageRowElement("");
-}
-
-// Menunggah Halaman Bab Baru ke Seri Eksis
-async function uploadNewChapter() {
-    const chNum = document.getElementById('m-new-ch-num').value.trim();
-    const files = document.getElementById('m-new-ch-files').files;
-    const progressText = document.getElementById('manga-progress-text');
-
-    if (!chNum || files.length === 0) {
-        alert("Isi nomor chapter baru dan pilih berkas gambar halaman!");
-        return;
-    }
-
+async function addNewChapterSubmit() {
+    const chNum = document.getElementById('edit-m-new-ch-num').value.trim();
+    const chFiles = document.getElementById('edit-m-new-ch-files').files;
+    const progressEl = document.getElementById('edit-manga-progress');
+    
+    if (!chNum) { alert("Nomor Chapter baru wajib diisi!"); return; }
+    if (chFiles.length === 0) { alert("Pilih minimal satu file gambar untuk isi chapter!"); return; }
+    
+    // Periksa validasi apakah nomor chapter duplikat
+    const isExist = currentSelectedManga.chapters && currentSelectedManga.chapters.some(c => c.chapter_number == chNum);
+    if (isExist) { alert(`Chapter ${chNum} sudah ada dalam basis data komik ini!`); return; }
+    
     try {
-        progressText.style.color = "#3b82f6";
-        progressText.innerText = `Memproses & mengunggah 0/${files.length} halaman baru ke ImgBB...`;
-        
-        const sortedFiles = Array.from(files).sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));
-        const uploadedUrls = [];
-
-        for (let i = 0; i < sortedFiles.length; i++) {
-            progressText.innerText = `Mengunggah halaman ${i + 1}/${sortedFiles.length}...`;
-            const url = await uploadToImgBB(sortedFiles[i]);
-            uploadedUrls.push(url);
+        progressEl.innerText = `Mengunggah halaman gambar chapter baru (0/${chFiles.length})...`;
+        const pagesUrls = [];
+        for (let i = 0; i < chFiles.length; i++) {
+            progressEl.innerText = `Mengunggah halaman gambar chapter baru (${i + 1}/${chFiles.length})...`;
+            const url = await uploadImageToImgBB(chFiles[i]);
+            pagesUrls.push(url);
         }
-
-        // Susun struktur bab baru
-        const newChapterObj = { chapter_number: chNum, pages: uploadedUrls };
         
-        let targetMangaChapters = currentSelectedManga.chapters ? [...currentSelectedManga.chapters] : [];
-        targetMangaChapters.push(newChapterObj);
-
-        // Perbarui list manga global
-        const updatedMangaList = allMangaRecords.map(m => {
-            if (m.id === currentSelectedManga.id) {
-                return { ...m, chapters: targetMangaChapters };
-            }
-            return m;
-        });
-
-        progressText.innerText = "Mengirim data bab baru ke repositori GitHub...";
-        const success = await syncDatabaseToGitHub('manga', updatedMangaList, mangaFileSha);
+        const newChObj = { chapter_number: chNum, pages: pagesUrls };
+        if (!currentSelectedManga.chapters) currentSelectedManga.chapters = [];
+        currentSelectedManga.chapters.push(newChObj);
+        
+        progressEl.innerText = "Mengunggah daftar chapter baru ke repositori GitHub...";
+        const updatedList = allMangaRecords.map(m => m.id === currentSelectedManga.id ? currentSelectedManga : m);
+        const success = await syncDatabaseToGitHub('manga', updatedList, mangaFileSha);
+        
         if (success) {
-            progressText.style.color = "#10b981";
-            progressText.innerText = `Sukses! Chapter ${chNum} berhasil ditambahkan.`;
-            setTimeout(() => {
-                closeMangaEditModal();
-                showMangaDetail(currentSelectedManga.id);
-            }, 1200);
+            alert(`Chapter ${chNum} berhasil ditambahkan!`);
+            document.getElementById('edit-m-new-ch-num').value = "";
+            document.getElementById('edit-m-new-ch-files').value = "";
+            closeMangaEditModal();
+            openMangaDetail(currentSelectedManga.id);
+            loadMangaDatabase();
         }
     } catch (err) {
         console.error(err);
-        progressText.style.color = "#ef4444";
-        progressText.innerText = `Gagal upload bab: ${err.message}`;
+        alert(`Gagal menambahkan chapter baru: ${err.message}`);
     }
 }
 
-// Menyimpan Perubahan Metadata Ataupun Susunan Link Gambar Bab yang Diedit
-async function saveMangaChanges() {
-    const title = document.getElementById('edit-m-title').value.trim();
-    const type = document.getElementById('edit-m-type').value;
-    const status = document.getElementById('edit-m-status').value;
-    const cover = document.getElementById('edit-m-cover').value.trim();
-    const synopsis = document.getElementById('edit-m-synopsis').value.trim();
-    const chIndex = document.getElementById('edit-m-chapter-select').value;
-
-    if (!title) {
-        alert("Judul komik tidak boleh kosong!");
-        return;
-    }
-
-    let updatedChapters = currentSelectedManga.chapters ? [...currentSelectedManga.chapters] : [];
-
-    // Jika user sedang memilih bab tertentu untuk disunting susunan URL gambarnya
-    if (chIndex !== "") {
-        const pageInputs = document.querySelectorAll('.manga-page-url-input');
-        const newPagesArray = [];
-        pageInputs.forEach(input => {
-            if (input.value.trim()) newPagesArray.push(input.value.trim());
-        });
-        updatedChapters[chIndex].pages = newPagesArray;
-    }
-
-    const updatedMangaList = allMangaRecords.map(m => {
-        if (m.id === currentSelectedManga.id) {
-            return { ...m, title, type, status, cover, synopsis, chapters: updatedChapters };
-        }
-        return m;
-    });
-
-    const success = await syncDatabaseToGitHub('manga', updatedMangaList, mangaFileSha);
-    if (success) {
-        closeMangaEditModal();
-        // Muat ulang detail layar dengan entri data yang baru diperbarui
-        const nextTarget = updatedMangaList.find(m => m.id === currentSelectedManga.id);
-        if (nextTarget) {
-            currentSelectedManga = nextTarget;
-            showMangaDetail(nextTarget.id);
-        }
-    }
-}
-
-async function deleteManga() {
-    if (!currentSelectedManga || !confirm(`Apakah Anda yakin ingin menghapus katalog komik "${currentSelectedManga.title}" beserta seluruh bab di dalamnya secara permanen?`)) return;
-
+async function deleteMangaItem() {
+    if (!confirm(`Apakah Anda yakin ingin MENGHAPUS TOTAL komik "${currentSelectedManga.title}" beserta seluruh chapternya secara permanen dari server Cloud?`)) return;
+    
     const updatedMangaList = allMangaRecords.filter(m => m.id !== currentSelectedManga.id);
     const success = await syncDatabaseToGitHub('manga', updatedMangaList, mangaFileSha);
     if (success) {
+        alert("Komik berhasil dihapus dari database cloud.");
         closeMangaEditModal();
         handleBackToCatalog();
         loadMangaDatabase();
@@ -924,22 +698,175 @@ async function deleteManga() {
 }
 
 // ==========================================
-// 9. CONFIGURATION: TOKEN SETTINGS MODAL
+// 11. MODULE: DIALOG & OPERASI DATA VIDEO
+// ==========================================
+let currentSelectedVideoId = null;
+
+function openVideoCreateModal() {
+    currentSelectedVideoId = null;
+    document.getElementById('video-modal-title').innerText = "Tambah Direktori Video Baru";
+    document.getElementById('video-form-modal').style.display = 'flex';
+    
+    // Reset Seluruh Kolom Form Input Video
+    document.getElementById('vid-title').value = "";
+    document.getElementById('vid-tag').value = "";
+    document.getElementById('vid-thumb-url').value = "";
+    document.getElementById('vid-thumb-file').value = "";
+    document.getElementById('vid-links-container').innerHTML = "";
+    document.getElementById('video-modal-error').style.display = 'none';
+    document.getElementById('video-delete-btn').style.display = 'none';
+    
+    switchVideoThumbTab('url');
+    addVideoLinkInputField("", ""); // Tambah satu baris tautan default
+}
+
+function openVideoEditModal(id) {
+    const video = allVideoRecords.find(v => v.id == id);
+    if (!video) return;
+    currentSelectedVideoId = id;
+    
+    document.getElementById('video-modal-title').innerText = "Ubah Data Direktori Video";
+    document.getElementById('video-form-modal').style.display = 'flex';
+    document.getElementById('video-delete-btn').style.display = 'block';
+    document.getElementById('video-modal-error').style.display = 'none';
+    
+    // Set Isi Kolom Form Berdasarkan Data Terpilih
+    document.getElementById('vid-title').value = video.title || "";
+    document.getElementById('vid-tag').value = video.tag || "";
+    document.getElementById('vid-thumb-url').value = video.thumbnail || "";
+    document.getElementById('vid-thumb-file').value = "";
+    
+    const linksContainer = document.getElementById('vid-links-container');
+    linksContainer.innerHTML = "";
+    
+    if (video.links && video.links.length > 0) {
+        video.links.forEach(l => addVideoLinkInputField(l.label, l.url));
+    } else if (video.url) {
+        addVideoLinkInputField("Streaming", video.url);
+    } else {
+        addVideoLinkInputField("", "");
+    }
+    
+    switchVideoThumbTab('url');
+}
+
+function closeVideoFormModal() { document.getElementById('video-form-modal').style.display = 'none'; }
+
+function switchVideoThumbTab(type) {
+    document.querySelectorAll('.v-thumb-tabs .v-tab').forEach(t => t.classList.remove('active'));
+    document.getElementById(`v-tab-${type}`).classList.add('active');
+    
+    document.getElementById('v-thumb-url-group').style.display = type === 'url' ? 'block' : 'none';
+    document.getElementById('v-thumb-file-group').style.display = type === 'file' ? 'block' : 'none';
+    selectedThumbnailType = type;
+}
+
+function addVideoLinkInputField(label = "", url = "") {
+    const container = document.getElementById('vid-links-container');
+    const row = document.createElement('div');
+    row.className = "link-input-row";
+    row.innerHTML = `
+        <input type="text" class="link-label-input" placeholder="Label (ex: Server 1)" value="${label}">
+        <input type="url" class="link-url-input" placeholder="URL Tautan / Embed Video" value="${url}" style="flex:1;">
+        <button type="button" class="remove-link-row-btn" onclick="this.parentElement.remove()">X</button>
+    `;
+    container.appendChild(row);
+}
+
+async function saveVideoFormSubmit() {
+    const title = document.getElementById('vid-title').value.trim();
+    const tag = document.getElementById('vid-tag').value.trim();
+    const thumbUrlInput = document.getElementById('vid-thumb-url').value.trim();
+    const thumbFile = document.getElementById('vid-thumb-file').files[0];
+    const errBanner = document.getElementById('video-modal-error');
+    
+    if (!title) {
+        errBanner.innerText = "Judul video wajib diisi!";
+        errBanner.style.display = 'block';
+        return;
+    }
+    
+    errBanner.style.display = 'none';
+    let finalThumbnail = thumbUrlInput;
+    
+    try {
+        // Jika admin mengunggah thumbnail lokal berupa file
+        if (selectedThumbnailType === 'file' && thumbFile) {
+            finalThumbnail = await uploadImageToImgBB(thumbFile);
+        }
+        
+        // Ekstrak baris link dinamis dari form modal
+        const linksData = [];
+        const rows = document.querySelectorAll('#vid-links-container .link-input-row');
+        rows.forEach(row => {
+            const lbl = row.querySelector('.link-label-input').value.trim();
+            const u = row.querySelector('.link-url-input').value.trim();
+            if (u) linksData.push({ label: lbl || "Tonton", url: u });
+        });
+        
+        let updatedVideoList;
+        if (currentSelectedVideoId === null) {
+            // Skenario Insert Data Video Baru
+            const newVid = {
+                id: String(Date.now()),
+                title: title,
+                tag: tag,
+                thumbnail: finalThumbnail,
+                links: linksData
+            };
+            updatedVideoList = [...allVideoRecords, newVid];
+        } else {
+            // Skenario Edit Data Video Lama
+            updatedVideoList = allVideoRecords.map(v => {
+                if (v.id == currentSelectedVideoId) {
+                    return { ...v, title: title, tag: tag, thumbnail: finalThumbnail, links: linksData };
+                }
+                return v;
+            });
+        }
+        
+        const success = await syncDatabaseToGitHub('video', updatedVideoList, videoFileSha);
+        if (success) {
+            alert("Data direktori video berhasil disinkronkan ke cloud!");
+            closeVideoFormModal();
+            loadVideoDatabase();
+        }
+    } catch (err) {
+        console.error(err);
+        errBanner.innerText = `Terjadi kesalahan internal: ${err.message}`;
+        errBanner.style.display = 'block';
+    }
+}
+
+async function deleteVideoItem() {
+    if (!currentSelectedVideoId) return;
+    if (!confirm("Apakah Anda yakin ingin menghapus data video ini secara permanen dari server Cloud?")) return;
+    
+    const updatedVideoList = allVideoRecords.filter(v => v.id != currentSelectedVideoId);
+    const success = await syncDatabaseToGitHub('video', updatedVideoList, videoFileSha);
+    
+    if (success) {
+        alert("Data video berhasil dihapus.");
+        closeVideoFormModal();
+        loadVideoDatabase();
+    }
+}
+
+// ==========================================
+// 12. TOKEN SECURITY CONTROL (ADMIN PANEL)
 // ==========================================
 function openTokenModal() {
     document.getElementById('token-modal').style.display = 'flex';
     document.getElementById('admin-token-input').value = getAuthToken();
-    document.getElementById('token-modal-msg').innerText = '';
+    document.getElementById('token-modal-msg').innerText = "";
 }
 
-function closeTokenModal() {
-    document.getElementById('token-modal').style.display = 'none';
-}
+function closeTokenModal() { document.getElementById('token-modal').style.display = 'none'; }
 
 function saveAdminToken() {
     const tokenInput = document.getElementById('admin-token-input').value.trim();
     const msgEl = document.getElementById('token-modal-msg');
-
+    
     if (!tokenInput) {
         localStorage.removeItem('komikxvideo_github_token');
         msgEl.style.color = '#ef4444';
@@ -949,11 +876,7 @@ function saveAdminToken() {
         msgEl.style.color = '#10b981';
         msgEl.innerText = "Kunci Admin GitHub disimpan dengan sukses!";
     }
-
+    
     setTimeout(() => {
         closeTokenModal();
-        // Segarkan data dari server menggunakan token otoritas yang baru
-        loadVideoDatabase();
-        loadMangaDatabase();
-    }, 1000);
-}
+        // Muat ulang kedua basis
